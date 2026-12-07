@@ -313,3 +313,7 @@ ruff check src tests
 
 Layout: `core.py` (transforms, composition, distributions), `codecs.py`, `level.py`, `timing.py`, `noise.py`,
 `filters.py`, `network.py`, `telephony.py`, `gsm.py`, `banks.py`, `cli.py`.
+
+## License
+
+Apache License 2.0, see [LICENSE](LICENSE).
