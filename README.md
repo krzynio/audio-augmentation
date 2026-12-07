@@ -34,6 +34,7 @@ y, meta = aug(x, sr=16000, seed=42, return_meta=True)
 - [Augmenting a manifest from the command line](#augmenting-a-manifest-from-the-command-line)
 - [On-the-fly augmentation in a data loader](#on-the-fly-augmentation-in-a-data-loader)
 - [Codecs](#codecs)
+- [Results](#results)
 - [Lessons from using it](#lessons-from-using-it)
 - [Development](#development)
 
@@ -371,9 +372,48 @@ step.
 AMR-NB is decoded with sox rather than ffmpeg on purpose. ffmpeg's native AMR decoder drops DTX / NO_DATA frames,
 which silently shortens the decoded audio by up to a third: pauses vanish, sometimes speech onsets with them.
 
+## Results
+
+What this augmentation helped build: NVIDIA Parakeet TDT 0.6B v3 fine-tuned for Polish phone calls with the
+channels above, then weight-averaged. Our model was measured as ONNX with an int8 encoder, **on CPU only**
+(8 threads).
+
+**Real call-centre recordings**: a held-out set of Polish customer-service calls, 12.1 h, 12,214 utterances.
+
+| model | parameters | WER |
+|---|---|---|
+| **ours** (Parakeet TDT 0.6B, fine-tuned) | **0.6 B** | **8.3%** |
+| OpenAI Whisper large-v3 | 1.55 B | 19.0% |
+| shefowl/parakeet-tdt-0.6b-pl (public Polish fine-tune of the same base) | 0.6 B | 22.3% |
+
+- **2.3x fewer errors than Whisper large-v3**, with a model 2.6x smaller.
+- **63% fewer errors** than the public Polish Parakeet of the same size.
+- **66x faster than real time on a CPU**: the 12.1 hours were transcribed in 11 minutes on 8 threads, no GPU.
+
+**Real GSM network**: 437 utterances played through a mobile phone and a live GSM network into a GSM modem and
+back (the loop the GSM models above were measured on).
+
+| direction | ours | Whisper large-v3 |
+|---|---|---|
+| phone -> modem | 18.3% | 24.1% |
+| modem -> phone | 20.1% | 27.5% |
+
+**Public benchmarks** (SpokesBiz validation, Polish conversational speech, 2,714 utterances; the "telephone"
+column is the same audio through a simulated telephone channel):
+
+| | clean | telephone |
+|---|---|---|
+| **ours** | **15.6%** | **26.5%** |
+| Whisper large-v3 | 18.9% | 35.1% |
+| shefowl/parakeet-tdt-0.6b-pl | 19.9% | 33.7% |
+
+WER on the call-centre set is after inverse text normalisation (numbers, dates and abbreviations written the way the
+reference writes them); without it ours is 8.7%. On read, studio-quality speech (FLEURS) the public Polish
+Parakeet is slightly better than ours (8.0% vs 9.1%), as you would expect from a model tuned for phone calls.
+
 ## Lessons from using it
 
-These come from fine-tuning Whisper models on Polish call audio with the presets above.
+These come from fine-tuning NVIDIA Parakeet TDT 0.6B on Polish call audio with the presets above.
 
 - **Crosstalk hurts.** A quiet second voice that is not in the transcript (`v5`, 20% of clips) was meant to stop
   the model from transcribing echo after the caller hangs up. It taught the model to drop quiet *real* speech as
