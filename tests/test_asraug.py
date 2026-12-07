@@ -254,3 +254,27 @@ def test_cli_manifest_incremental(tmp_path):
         assert sr == SR and abs(len(y) / sr - r["duration"]) < 1e-3
     subprocess.run(cmd, check=True, capture_output=True)  # second run: nothing left to do
     assert len((out / "manifest.jsonl").read_text().splitlines()) == 4
+
+
+def test_musan_music_instrumental_filter(tmp_path):
+    d = tmp_path / "musan" / "music" / "fma"
+    d.mkdir(parents=True)
+    for i in range(3):
+        sf.write(d / f"music-fma-000{i}.wav", np.zeros(1600, np.float32), SR)
+    (d / "ANNOTATIONS").write_text("music-fma-0000 classical N Bach\nmusic-fma-0001 pop Y Someone\n"
+                                   "music-fma-0002 jazz N Trio\n")
+    got = sorted(p.split("/")[-1] for p in A.musan(tmp_path, "music", vocals=False))
+    assert got == ["music-fma-0000.wav", "music-fma-0002.wav"]
+    assert len(A.musan(tmp_path, "music")) == 3
+
+
+def test_nam_channel():
+    pytest.importorskip("nam")
+    pytest.importorskip("torch")
+    x = speechlike(2)
+    for name in ("nam_gsm_p2m", "nam_gsm_m2p"):
+        y, meta = A.get_pipeline(name)(x, seed=0, return_meta=True)
+        assert len(y) == len(x) and np.isfinite(y).all() and meta["nam"]["model"] == name[4:]
+        # the channel is not phase-linear: compare 20 ms energy envelopes instead of waveforms
+        ex, ey = (np.sqrt((v[: len(v) // 320 * 320].reshape(-1, 320) ** 2).mean(1)) for v in (x, y))
+        assert np.corrcoef(ex, ey)[0, 1] > 0.5

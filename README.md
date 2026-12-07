@@ -27,7 +27,9 @@ y, meta = aug(x, sr=16000, seed=42, return_meta=True)
 - [Ready-made pipelines](#ready-made-pipelines)
 - [The telephone channel](#the-telephone-channel)
 - [The measured GSM path](#the-measured-gsm-path)
+- [Neural Amp Modeler](#neural-amp-modeler)
 - [Building your own pipeline](#building-your-own-pipeline)
+- [Noise datasets: MUSAN and RIRS_NOISES](#noise-datasets-musan-and-rirs_noises)
 - [Noise, RIR and babble banks](#noise-rir-and-babble-banks)
 - [Augmenting a manifest from the command line](#augmenting-a-manifest-from-the-command-line)
 - [On-the-fly augmentation in a data loader](#on-the-fly-augmentation-in-a-data-loader)
@@ -66,6 +68,7 @@ Ubuntu packages have. A pipeline that hits a missing codec raises `CodecUnavaila
 | `shaped_nb` | a dull narrowband line (FIR-shaped, 0.8-3.4 kHz pressed down) + G.711 | same |
 | `shaped_nb_mixed` | `shaped_nb` + a mix of AMR-NB / GSM / G.726 / Speex / Opus and occasional frame loss | same |
 | `gsm`, `gsm_p2m`, `gsm_m2p` | the measured GSM path, see [below](#the-measured-gsm-path) | same |
+| `nam_gsm`, `nam_gsm_p2m`, `nam_gsm_m2p` | Neural Amp Modeler models of the same GSM path (optional extra), see [below](#neural-amp-modeler) | same |
 
 Every telephony preset takes `TelephonyConfig` field overrides:
 
@@ -148,6 +151,88 @@ y, meta = asraug.gsm_sim(x16k, "p2m", rng, amr_mode=7, legs=1)   # keyword overr
 Lost frames are passed to the AMR decoder with the frame-quality bit cleared. That way the decoder's own
 concealment handles them, as it does on a real radio link.
 
+## Neural Amp Modeler
+
+[Neural Amp Modeler](https://github.com/sdatkinson/neural-amp-modeler) (NAM) learns an audio device as a black box
+from input / output recordings. It was built for guitar amps, but it learns a phone line just as well. Two models
+ship with the package (about 300 kB each), trained on the same real GSM loop as above: clean SpokesBiz utterances
+in, the recordings after the network out, 16 kHz, a WaveNet per direction.
+
+```bash
+pip install "asraug[nam] @ git+ssh://git@github.com/krzynio/audio-augmentation.git"   # adds torch + neural-amp-modeler
+```
+
+```python
+aug = asraug.get_pipeline("nam_gsm_p2m")             # or nam_gsm_m2p, or nam_gsm (random direction)
+aug = asraug.NAMChannel("my_capture.nam")             # any .nam file, any sample rate
+aug = asraug.NAMChannel(input_dbfs=(-32, -20))        # NAM is level dependent: optionally set the input level first
+```
+
+How close the channel models come to the real network, measured by the WER of one fine-tuned Parakeet model on 437
+utterances (lower than real = the simulation is too easy):
+
+| | real GSM loop | `gsm_sim` | NAM |
+|---|---|---|---|
+| phone -> modem (`p2m`) | 18.3% | 17.5% | 14.8% |
+| modem -> phone (`m2p`) | 20.1% | 18.1% | 14.8% |
+
+NAM reproduces the average colouration and dynamics of the line but not the AMR coding errors, frame loss and
+noise gating that cost the most words. So `gsm_sim` stays the main GSM simulator. NAM is useful as additional channel
+variety, for example inside a `OneOf` together with `GSMChannel` and `TelephonyChannel`.
+
+## Noise datasets: MUSAN and RIRS_NOISES
+
+The noise banks in our training runs came from two public OpenSLR corpora:
+
+| corpus | what we used | size | download |
+|---|---|---|---|
+| [MUSAN](https://www.openslr.org/17/) | `musan/noise`: 932 recordings, about 6 h | 11 GB whole corpus | `https://www.openslr.org/resources/17/musan.tar.gz` |
+| [RIRS_NOISES](https://www.openslr.org/28/) | `simulated_rirs/{smallroom,mediumroom}` and `pointsource_noises` | 1.3 GB zipped | `https://www.openslr.org/resources/28/rirs_noises.zip` |
+
+MUSAN has three parts:
+
+- **noise** (6 h): technical and everyday sounds without intelligible speech or music. That includes DTMF tones,
+  dial tones, mobile-phone button presses and vibration, car horns, thunder, clapping, animals, and city or
+  office ambience. This is the part `AddNoise` uses by default, and it covers most of the "beeps and phone sounds"
+  you hear on real calls.
+- **music** (about 42 h): Western art music, popular genres and royalty-free pieces, annotated with genre and whether
+  there are vocals. Good material for hold music or a radio in the background, but **use only instrumental pieces**.
+  Sung words are speech that is not in the transcript and would teach the model to drop or invent words.
+- **speech** (about 60 h): read English (LibriVox) and US government hearings. Usable as babble for non-English
+  ASR; for English ASR it would be intelligible competing speech.
+
+RIRS_NOISES adds 60,000 simulated room impulse responses (small, medium and large rooms), a few hundred real RIRs
+and point-source noises. We use the small and medium simulated rooms only, because a phone call is a near-field
+recording.
+
+Connecting them:
+
+```bash
+mkdir -p /data/openslr && cd /data/openslr
+wget https://www.openslr.org/resources/17/musan.tar.gz && tar xzf musan.tar.gz
+wget https://www.openslr.org/resources/28/rirs_noises.zip && unzip -q rirs_noises.zip
+```
+
+```python
+res = asraug.Resources.from_openslr("/data/openslr", split="train")              # MUSAN noise + RIRS_NOISES
+res = asraug.Resources.from_openslr("/data/openslr", split="train", music=True)  # + instrumental MUSAN music
+
+music = asraug.musan("/data/openslr", "music", vocals=False)   # file lists for your own banks
+speech = asraug.musan("/data/openslr", "speech")
+aug = asraug.Compose([asraug.AddNoise(asraug.AudioBank(music, split="train"), snr_db=(10, 25), p_synthetic=0),
+                      asraug.get_pipeline("channel")])
+```
+
+```bash
+asraug manifest train.jsonl out/ --pipeline v6 --split train \
+    --noise /data/openslr/musan/noise /data/openslr/RIRS_NOISES/pointsource_noises \
+    --rir /data/openslr/RIRS_NOISES/simulated_rirs/smallroom /data/openslr/RIRS_NOISES/simulated_rirs/mediumroom
+```
+
+Use `split="train"` for training data and `split="test"` for noisy benchmarks: the two halves never share a file.
+Check the licences of the parts you use. MUSAN collects material under several licences (see its `LICENSE` files);
+RIRS_NOISES is Apache 2.0.
+
 ## Building your own pipeline
 
 Every transform has a probability `p` and takes parameters as a fixed value, a `(lo, hi)` range (uniform), a list
@@ -181,7 +266,7 @@ y, meta = aug(x, sr=16000, seed=1, return_meta=True)
 | noise & room | `AddNoise` (bank or coloured), `AddBabble`, `Reverb` (RIR bank or synthetic), `LineNoise`, `Crackle`, `RingbackLeadIn`, `Crosstalk` |
 | spectrum | `BandLimit`, `HandsetEQ`, `ShapedNarrowband`, `NoiseSuppression` |
 | network | `Codec`, `CodecChain`, `PacketLoss`, `QualityDips` |
-| channels | `TelephonyChannel`, `GSMChannel` |
+| channels | `TelephonyChannel`, `GSMChannel`, `NAMChannel` |
 
 Writing a transform takes a few lines. All randomness must come from `ctx.rng`, so that seeds reproduce outputs:
 
@@ -312,7 +397,7 @@ ruff check src tests
 ```
 
 Layout: `core.py` (transforms, composition, distributions), `codecs.py`, `level.py`, `timing.py`, `noise.py`,
-`filters.py`, `network.py`, `telephony.py`, `gsm.py`, `banks.py`, `cli.py`.
+`filters.py`, `network.py`, `telephony.py`, `gsm.py`, `nam_channel.py`, `banks.py`, `cli.py`.
 
 ## License
 

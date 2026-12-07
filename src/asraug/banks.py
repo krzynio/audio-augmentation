@@ -107,6 +107,38 @@ class AudioBank:
         return resample(y, fsr, self.sr), Path(f).name
 
 
+def musan(root: str | Path, subset: str = "noise", vocals: bool | None = None) -> list[str]:
+    """Files of one MUSAN subset ("noise", "music" or "speech") under ``root`` (the unpacked ``musan`` directory or
+    any parent of it).
+
+    For music, ``vocals=False`` keeps only instrumental pieces, using the vocals column (Y/N) of the
+    ``ANNOTATIONS`` files. Sung words are speech that is missing from the transcript, so for ASR training use
+    instrumental music only.
+    """
+    root = Path(root)
+    base = root / subset if (root / subset).is_dir() else next(
+        (p / subset for p in root.rglob("musan") if (p / subset).is_dir()), None)
+    if base is None:
+        raise FileNotFoundError(f"no musan/{subset} under {root}")
+    files = scan([base])
+    if subset != "music" or vocals is None:
+        return files
+    flag = {}
+    for ann in base.rglob("ANNOTATIONS"):
+        for line in ann.read_text(errors="replace").splitlines():
+            parts = line.split()
+            yn = next((t for t in parts[1:] if t in ("Y", "N")), None)  # the vocals column (genre may vary)
+            if yn:
+                flag[parts[0]] = yn == "Y"
+    if not flag:
+        raise ValueError(f"no vocals column found in {base}/**/ANNOTATIONS")
+    return [f for f in files if flag.get(Path(f).stem) is vocals]
+
+
+def musan_music_instrumental(root) -> list[str]:
+    return musan(root, "music", vocals=False)
+
+
 class Resources:
     """The external audio a channel simulation may use. Any bank may be empty; stages that need it are skipped
     (noise falls back to synthetic coloured noise, reverb to a synthetic RIR)."""
@@ -128,14 +160,18 @@ class Resources:
                    AudioBank(babble, sr, split, test_frac))
 
     @classmethod
-    def from_openslr(cls, root: str | Path, split: str | None = "train", babble=(), sr: int = 16000) -> Resources:
+    def from_openslr(cls, root: str | Path, split: str | None = "train", babble=(), sr: int = 16000,
+                     music: bool = False) -> Resources:
         """MUSAN noise (OpenSLR 17) + RIRS_NOISES (OpenSLR 28) as unpacked under ``root``:
         ``musan/noise/**``, ``RIRS_NOISES/pointsource_noises``, ``RIRS_NOISES/simulated_rirs/{small,medium}room``.
-        Large-room RIRs are left out: a phone call is a near-field recording."""
+        Large-room RIRs are left out: a phone call is a near-field recording. ``music=True`` adds the instrumental
+        part of ``musan/music`` to the noise bank (hold music, radio in the background)."""
         root = Path(root)
         musan = next((p for p in root.rglob("musan") if (p / "noise").is_dir()), None)
         rirs = next((p for p in root.rglob("RIRS_NOISES") if p.is_dir()), None)
         noise = [musan / "noise"] if musan else []
+        if musan and music and (musan / "music").is_dir():
+            noise += musan_music_instrumental(musan)
         rir = []
         if rirs:
             noise.append(rirs / "pointsource_noises")
